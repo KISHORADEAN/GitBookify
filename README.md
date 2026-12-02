@@ -59,7 +59,7 @@ python -m unittest discover -s tests
 ```
 
 The tests use only the standard library and do not touch the network. A
-successful run ends with `Ran 11 tests` and `OK`.
+successful run ends with `Ran 13 tests` and `OK`.
 
 ## Limits
 
