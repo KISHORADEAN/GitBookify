@@ -143,7 +143,7 @@ def markdown_to_xhtml(markdown: str) -> str:
                 code.append(lines[index])
                 index += 1
             index += 1
-            attribute = ' class="language-%s"' % escape(language) if language else ""
+            attribute = ' class="language-%s"' % escape(language, quote=True) if language else ""
             blocks.append("<pre><code%s>%s</code></pre>" % (attribute, escape("\n".join(code))))
             continue
 

@@ -51,6 +51,11 @@ class MarkdownTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;", html)
         self.assertIn('<pre><code class="language-python">if a &lt; b:', html)
 
+    def test_escapes_code_fence_language_as_an_attribute(self):
+        html = markdown_to_xhtml('```x" onmouseover="alert(1)\nexample\n```')
+        self.assertIn('class="language-x&quot; onmouseover=&quot;alert(1)"', html)
+        self.assertNotIn('<code class="language-x" onmouseover=', html)
+
     def test_renders_inline_markup(self):
         html = markdown_to_xhtml("Run `npm test` and **read** the *docs*.")
         self.assertIn("<code>npm test</code>", html)
