@@ -43,11 +43,16 @@ def parse_repo_url(value: str) -> Tuple[str, str]:
     return owner, repository
 
 
-def _request(url: str, accept: str) -> bytes:
+def _request(url: str, accept: str, max_bytes: int | None = None) -> bytes:
     request = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.read()
+            if max_bytes is None:
+                return response.read()
+            content = response.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise ConversionError("This repository's Markdown is larger than the 5 MB limit.")
+            return content
     except urllib.error.HTTPError as error:
         if error.code == 404:
             raise ConversionError("Repository not found. Make sure it is public and the URL is correct.") from error
@@ -91,10 +96,8 @@ def fetch_markdown(owner: str, repository: str) -> Tuple[str, List[Tuple[str, st
     total_bytes = 0
     for path in paths:
         url = "%s/%s/%s/%s/%s" % (RAW_CONTENT, owner, repository, quote(branch, safe=""), quote(path))
-        content = _request(url, "text/plain")
+        content = _request(url, "text/plain", max_bytes=MAX_TOTAL_BYTES - total_bytes)
         total_bytes += len(content)
-        if total_bytes > MAX_TOTAL_BYTES:
-            raise ConversionError("This repository's Markdown is larger than the 5 MB limit.")
         chapters.append((path, content.decode("utf-8", "replace")))
     return metadata.get("name", repository), chapters
 

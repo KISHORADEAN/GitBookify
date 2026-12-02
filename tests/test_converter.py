@@ -108,7 +108,7 @@ class FetchMarkdownTests(unittest.TestCase):
             b"]}"
         )
 
-        def fake_request(url, accept):
+        def fake_request(url, accept, **kwargs):
             if url.endswith("/repos/owner/demo"):
                 return metadata
             if "/git/trees/" in url:
@@ -131,6 +131,20 @@ class FetchMarkdownTests(unittest.TestCase):
         with patch("app.converter._request", side_effect=fake_request):
             with self.assertRaises(ConversionError):
                 fetch_markdown("owner", "demo")
+
+    def test_request_rejects_response_over_byte_limit(self):
+        from unittest.mock import MagicMock
+
+        from app.converter import _request
+
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b"1234"
+        with patch("app.converter.urllib.request.urlopen", return_value=response):
+            with self.assertRaises(ConversionError):
+                _request("https://example.test/large.md", "text/plain", max_bytes=3)
+
+        response.read.assert_called_once_with(4)
 
 
 if __name__ == "__main__":
