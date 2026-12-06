@@ -126,6 +126,17 @@ class FetchMarkdownTests(unittest.TestCase):
         self.assertEqual(name, "demo")
         self.assertEqual([path for path, _ in chapters], ["README.md", "docs/guide.md"])
 
+    def test_rejects_truncated_repository_tree_instead_of_returning_partial_book(self):
+        metadata = b'{"default_branch": "main", "name": "demo"}'
+        tree = b'{"truncated": true, "tree": [{"path": "README.md", "type": "blob"}]}'
+
+        def fake_request(url, accept, **kwargs):
+            return metadata if url.endswith("/repos/owner/demo") else tree
+
+        with patch("app.converter._request", side_effect=fake_request):
+            with self.assertRaisesRegex(ConversionError, "too large to list completely"):
+                fetch_markdown("owner", "demo")
+
     def test_reports_repositories_without_markdown(self):
         metadata = b'{"default_branch": "main", "name": "demo"}'
         tree = b'{"tree": [{"path": "main.py", "type": "blob"}]}'

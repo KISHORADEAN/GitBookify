@@ -81,7 +81,11 @@ def fetch_markdown(owner: str, repository: str) -> Tuple[str, List[Tuple[str, st
         )
     )
 
-    # GitHub marks huge trees as truncated; we convert the files it did return.
+    if tree.get("truncated"):
+        raise ConversionError("This repository is too large to list completely; a full EPUB cannot be generated.")
+
+    # GitHub marks huge trees as truncated; reject them rather than silently
+    # producing a book that omits Markdown files.
     paths = [
         item["path"]
         for item in tree.get("tree", [])
