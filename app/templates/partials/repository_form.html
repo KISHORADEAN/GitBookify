@@ -1,0 +1,17 @@
+<form id="conversion-form" class="conversion-form" action="{{ '' if static_site else '/convert' }}" method="{{ 'get' if static_site else 'post' }}" aria-label="Convert a GitHub repository to EPUB">
+  <label for="repository_url">GitHub repository URL <span aria-hidden="true">*</span></label>
+  <div class="input-row">
+    <div class="input-wrap">
+      <svg class="input-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M9 19c-4.5 1.5-4.5-2.5-6.5-3m13 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 19.56 4.7 5.07 5.07 0 0 0 19.47 1S18.3.65 15.5 2.48a13.38 13.38 0 0 0-7 0C5.7.65 4.53 1 4.53 1a5.07 5.07 0 0 0-.09 3.7A5.44 5.44 0 0 0 3 7.52c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 8.5 17.1V22" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <input id="repository_url" name="repository_url" type="url" inputmode="url" autocomplete="url" required value="{{ repository_url | default('') }}" placeholder="https://github.com/owner/repository" aria-describedby="repository-help{% if message %} conversion-error{% endif %}" />
+    </div>
+    <button class="submit-button" type="submit">
+      <span class="button-label">Create my EPUB</span>
+      <svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </div>
+  <p id="repository-help" class="field-help">Use a public GitHub repository. We’ll gather its Markdown files into chapters.</p>
+  {% if message %}<p id="conversion-error" class="feedback feedback-error" role="alert">{{ message }}</p>{% endif %}
+  <p id="form-status" class="feedback" role="status" aria-live="polite" aria-atomic="true"></p>
+  {% if static_site %}<noscript><p class="feedback feedback-error">Enable JavaScript to convert a repository in your browser.</p></noscript>{% endif %}
+</form>

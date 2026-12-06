@@ -19,6 +19,8 @@ RAW_CONTENT = "https://raw.githubusercontent.com"
 TIMEOUT_SECONDS = 20
 MAX_FILES = 200
 MAX_TOTAL_BYTES = 5 * 1024 * 1024
+MAX_METADATA_RESPONSE_BYTES = 1024 * 1024
+MAX_TREE_RESPONSE_BYTES = 8 * 1024 * 1024
 MARKDOWN_SUFFIXES = (".md", ".markdown")
 USER_AGENT = "GitBookify/0.2 (+https://github.com/KISHORADEAN/GitBookify)"
 
@@ -32,18 +34,24 @@ def parse_repo_url(value: str) -> Tuple[str, str]:
     parsed = urlparse((value or "").strip())
     if parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in ("github.com", "www.github.com"):
         raise ConversionError("Only github.com repository URLs are supported.")
-    parts = [part for part in parsed.path.split("/") if part]
-    if len(parts) != 2:
+    path = parsed.path.strip("/")
+    parts = path.split("/")
+    if len(parts) != 2 or not all(parts):
         raise ConversionError("Use a repository URL such as https://github.com/owner/repository.")
     owner, repository = parts
     if repository.endswith(".git"):
         repository = repository[: -len(".git")]
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", repository):
+    if (
+        owner in (".", "..")
+        or repository in (".", "..")
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+", owner)
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+", repository)
+    ):
         raise ConversionError("The owner or repository name contains unsupported characters.")
     return owner, repository
 
 
-def _request(url: str, accept: str, max_bytes: int | None = None) -> bytes:
+def _request(url: str, accept: str, max_bytes: int | None = None, oversized_message: str | None = None) -> bytes:
     request = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
@@ -51,46 +59,107 @@ def _request(url: str, accept: str, max_bytes: int | None = None) -> bytes:
                 return response.read()
             content = response.read(max_bytes + 1)
             if len(content) > max_bytes:
-                raise ConversionError("This repository's Markdown is larger than the 5 MB limit.")
+                raise ConversionError(
+                    oversized_message or "This repository's Markdown is larger than the 5 MB limit."
+                )
             return content
     except urllib.error.HTTPError as error:
         if error.code == 404:
             raise ConversionError("Repository not found. Make sure it is public and the URL is correct.") from error
         if error.code in (403, 429):
-            raise ConversionError("GitHub rate limit reached. Please try again in a few minutes.") from error
+            headers = error.headers or {}
+            rate_limited = error.code == 429 or headers.get("X-RateLimit-Remaining") == "0"
+            if not rate_limited:
+                try:
+                    error_body = error.read(2048).decode("utf-8", "replace").lower()
+                except OSError:
+                    error_body = ""
+                rate_limited = "rate limit" in error_body
+            if rate_limited:
+                retry_after = headers.get("Retry-After")
+                message = "GitHub rate limit reached. Please try again in a few minutes."
+                if retry_after and retry_after.isdigit():
+                    message = "GitHub rate limit reached. Retry after %s seconds." % retry_after
+                raise ConversionError(message) from error
+            raise ConversionError("GitHub denied access. Make sure the repository is public and the URL is correct.") from error
         raise ConversionError("GitHub returned HTTP %s." % error.code) from error
-    except urllib.error.URLError as error:
+    except (urllib.error.URLError, TimeoutError) as error:
         raise ConversionError("Could not reach GitHub. Check the connection and try again.") from error
 
 
-def _chapter_order(path: str) -> Tuple[int, int, str]:
+def _json_object(content: bytes, description: str) -> dict:
+    try:
+        payload = json.loads(content)
+    except (ValueError, UnicodeDecodeError) as error:
+        raise ConversionError("GitHub returned an invalid %s response." % description) from error
+    if not isinstance(payload, dict):
+        raise ConversionError("GitHub returned an invalid %s response." % description)
+    return payload
+
+
+def _chapter_order(path: str) -> Tuple[int, int, int, str]:
     lowered = path.lower()
     filename = lowered.rsplit("/", 1)[-1]
+    root_readme = 0 if "/" not in lowered and filename in ("readme.md", "readme.markdown") else 1
     readme_first = 0 if filename.startswith("readme") else 1
-    return (readme_first, lowered.count("/"), lowered)
+    return (root_readme, readme_first, lowered.count("/"), lowered)
 
 
 def fetch_markdown(owner: str, repository: str) -> Tuple[str, List[Tuple[str, str]]]:
     """Return the repository name and its Markdown files, README first."""
-    metadata = json.loads(_request("%s/repos/%s/%s" % (GITHUB_API, owner, repository), "application/vnd.github+json"))
-    branch = metadata["default_branch"]
-    tree = json.loads(
+    metadata = _json_object(
+        _request(
+            "%s/repos/%s/%s" % (GITHUB_API, owner, repository),
+            "application/vnd.github+json",
+            max_bytes=MAX_METADATA_RESPONSE_BYTES,
+            oversized_message="GitHub returned unexpectedly large repository metadata.",
+        ),
+        "repository metadata",
+    )
+    branch = metadata.get("default_branch")
+    if not isinstance(branch, str) or not branch:
+        raise ConversionError("GitHub did not provide a default branch for this repository.")
+
+    tree = _json_object(
         _request(
             "%s/repos/%s/%s/git/trees/%s?recursive=1" % (GITHUB_API, owner, repository, quote(branch, safe="")),
             "application/vnd.github+json",
-        )
+            max_bytes=MAX_TREE_RESPONSE_BYTES,
+            oversized_message="GitHub returned an unexpectedly large repository file list.",
+        ),
+        "repository file list",
     )
+    if tree.get("truncated"):
+        raise ConversionError("GitHub returned an incomplete repository file list. Try a smaller repository.")
 
-    # GitHub marks huge trees as truncated; we convert the files it did return.
-    paths = [
-        item["path"]
-        for item in tree.get("tree", [])
-        if item.get("type") == "blob" and item["path"].lower().endswith(MARKDOWN_SUFFIXES)
-    ]
+    entries = tree.get("tree")
+    if not isinstance(entries, list):
+        raise ConversionError("GitHub returned an invalid repository file list.")
+
+    paths = []
+    for item in entries:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not isinstance(item.get("type"), str):
+            raise ConversionError("GitHub returned an invalid repository file list.")
+        path = item["path"]
+        if (
+            not path
+            or path.startswith("/")
+            or chr(92) in path
+            or any(part in ("", ".", "..") for part in path.split("/"))
+            or any(ord(char) < 32 or ord(char) == 127 for char in path)
+        ):
+            raise ConversionError("GitHub returned an invalid repository file path.")
+        if item["type"] == "blob" and item.get("mode") != "120000" and path.lower().endswith(MARKDOWN_SUFFIXES):
+            paths.append(path)
+
     if not paths:
         raise ConversionError("This repository has no Markdown files to turn into a book.")
     paths.sort(key=_chapter_order)
-    paths = paths[:MAX_FILES]
+    if len(paths) > MAX_FILES:
+        raise ConversionError(
+            "This repository has more than %d Markdown files. GitBookify supports up to %d chapters; use a smaller repository."
+            % (MAX_FILES, MAX_FILES)
+        )
 
     chapters = []
     total_bytes = 0
@@ -99,10 +168,27 @@ def fetch_markdown(owner: str, repository: str) -> Tuple[str, List[Tuple[str, st
         content = _request(url, "text/plain", max_bytes=MAX_TOTAL_BYTES - total_bytes)
         total_bytes += len(content)
         chapters.append((path, content.decode("utf-8", "replace")))
-    return metadata.get("name", repository), chapters
+    name = metadata.get("name")
+    return (name if isinstance(name, str) and name else repository), chapters
 
 
-_SAFE_LINK = re.compile(r"^(https?://|mailto:|#|/|\.{0,2}/)")
+def _xml_safe(value: str) -> str:
+    """Remove characters forbidden in XML 1.0 text and attribute values."""
+    return "".join(
+        character
+        for character in value
+        if ord(character) in (0x9, 0xA, 0xD)
+        or 0x20 <= ord(character) <= 0xD7FF
+        or 0xE000 <= ord(character) <= 0xFFFD
+        or 0x10000 <= ord(character) <= 0x10FFFF
+    )
+
+
+def _escape_xml(value: str, quote: bool = True) -> str:
+    return escape(_xml_safe(value), quote=quote)
+
+
+_SAFE_LINK = re.compile(r"^(https?://|mailto:|#)")
 
 
 def _link(match: re.Match) -> str:
@@ -113,7 +199,7 @@ def _link(match: re.Match) -> str:
 
 
 def _inline(text: str) -> str:
-    rendered = escape(text)
+    rendered = _escape_xml(text)
     rendered = re.sub(r"`([^`]+)`", r"<code>\1</code>", rendered)
     # Images are not embedded in the EPUB, so keep their alt text instead of
     # leaving a stray "!" and a link to a file that is not in the book.
@@ -143,8 +229,8 @@ def markdown_to_xhtml(markdown: str) -> str:
                 code.append(lines[index])
                 index += 1
             index += 1
-            attribute = ' class="language-%s"' % escape(language, quote=True) if language else ""
-            blocks.append("<pre><code%s>%s</code></pre>" % (attribute, escape("\n".join(code))))
+            attribute = ' class="language-%s"' % _escape_xml(language, quote=True) if language else ""
+            blocks.append("<pre><code%s>%s</code></pre>" % (attribute, _escape_xml("\n".join(code))))
             continue
 
         heading = re.match(r"^(#{1,6})\s+(.*)$", line)
@@ -224,7 +310,7 @@ def build_epub(title: str, chapters: List[Tuple[str, str]]) -> bytes:
         filename = "chapter%d.xhtml" % position
         manifest.append('<item id="chapter%d" href="%s" media-type="application/xhtml+xml"/>' % (position, filename))
         spine.append('<itemref idref="chapter%d"/>' % position)
-        nav_items.append('<li><a href="%s">%s</a></li>' % (filename, escape(_chapter_label(path))))
+        nav_items.append('<li><a href="%s">%s</a></li>' % (filename, _escape_xml(_chapter_label(path))))
 
     package = """<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
@@ -243,7 +329,7 @@ def build_epub(title: str, chapters: List[Tuple[str, str]]) -> bytes:
 </package>
 """ % (
         identifier,
-        escape(title),
+        _escape_xml(title),
         modified,
         "\n    ".join(manifest),
         "\n    ".join(spine),
@@ -262,7 +348,7 @@ def build_epub(title: str, chapters: List[Tuple[str, str]]) -> bytes:
         book.writestr("OEBPS/nav.xhtml", nav)
         for position, (path, markdown) in enumerate(chapters, start=1):
             body = markdown_to_xhtml(markdown)
-            book.writestr("OEBPS/chapter%d.xhtml" % position, _XHTML % (escape(_chapter_label(path)), body))
+            book.writestr("OEBPS/chapter%d.xhtml" % position, _XHTML % (_escape_xml(_chapter_label(path)), body))
     return buffer.getvalue()
 
 

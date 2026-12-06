@@ -1,12 +1,18 @@
 """Unit tests for the GitHub-to-EPUB converter (no network access)."""
 
+import json
 import unittest
+import urllib.error
+import xml.etree.ElementTree as ET
 import zipfile
+from email.message import Message
 from io import BytesIO
 from unittest.mock import patch
 
 from app.converter import (
     ConversionError,
+    MAX_METADATA_RESPONSE_BYTES,
+    MAX_TREE_RESPONSE_BYTES,
     build_epub,
     fetch_markdown,
     markdown_to_xhtml,
@@ -32,6 +38,9 @@ class ParseRepoUrlTests(unittest.TestCase):
             "https://github.com/owner",
             "https://github.com/owner/repo/tree/main",
             "https://github.com/owner/repo with space",
+            "https://github.com/../repo",
+            "https://github.com/owner/..",
+            "https://github.com/owner//repo",
         ):
             with self.assertRaises(ConversionError, msg=url):
                 parse_repo_url(url)
@@ -71,6 +80,16 @@ class MarkdownTests(unittest.TestCase):
         self.assertNotIn("href", html)
         self.assertIn("click", html)
 
+    def test_link_targets_with_quotes_remain_well_formed(self):
+        html = markdown_to_xhtml('[external](https://example.test/a"b)')
+        ET.fromstring("<body>%s</body>" % html)
+
+    def test_unbundled_relative_links_are_plain_text(self):
+        html = markdown_to_xhtml("[guide](../docs/guide.md) [external](//example.test/page)")
+        self.assertNotIn("href", html)
+        self.assertIn("guide", html)
+        self.assertIn("external", html)
+
 
 class BuildEpubTests(unittest.TestCase):
     def test_builds_a_valid_container_and_chapters(self):
@@ -101,6 +120,17 @@ class BuildEpubTests(unittest.TestCase):
         with self.assertRaises(ConversionError):
             build_epub("Empty", [])
 
+    def test_generated_epub_xml_drops_disallowed_control_characters(self):
+        epub = build_epub("Bad\x01Title", [("README.md", "Text\x01content")])
+        with zipfile.ZipFile(BytesIO(epub)) as book:
+            for name in book.namelist():
+                if name.endswith((".xml", ".opf", ".xhtml")):
+                    ET.fromstring(book.read(name))
+            package = ET.fromstring(book.read("OEBPS/content.opf"))
+            chapter = ET.fromstring(book.read("OEBPS/chapter1.xhtml"))
+            self.assertIn("BadTitle", "".join(package.itertext()))
+            self.assertIn("Textcontent", "".join(chapter.itertext()))
+
 
 class FetchMarkdownTests(unittest.TestCase):
     def test_puts_readme_first_and_skips_non_markdown(self):
@@ -126,11 +156,138 @@ class FetchMarkdownTests(unittest.TestCase):
         self.assertEqual(name, "demo")
         self.assertEqual([path for path, _ in chapters], ["README.md", "docs/guide.md"])
 
+    def test_skips_markdown_symlinks(self):
+        metadata = b'{"default_branch": "main", "name": "demo"}'
+        tree = json.dumps(
+            {
+                "tree": [
+                    {"path": "README.md", "type": "blob", "mode": "100644"},
+                    {"path": "linked.md", "type": "blob", "mode": "120000"},
+                ]
+            }
+        ).encode()
+
+        def fake_request(url, accept, **kwargs):
+            if url.endswith("/repos/owner/demo"):
+                return metadata
+            if "/git/trees/" in url:
+                return tree
+            return b"# README"
+
+        with patch("app.converter._request", side_effect=fake_request):
+            _, chapters = fetch_markdown("owner", "demo")
+        self.assertEqual([path for path, _ in chapters], ["README.md"])
+
+    def test_fetch_limits_github_json_response_sizes(self):
+        metadata = b'{"default_branch": "main", "name": "demo"}'
+        tree = b'{"tree": [{"path": "README.md", "type": "blob"}]}'
+
+        def fake_request(url, accept, **kwargs):
+            if url.endswith("/repos/owner/demo"):
+                return metadata
+            if "/git/trees/" in url:
+                return tree
+            return b"# chapter"
+
+        with patch("app.converter._request", side_effect=fake_request) as request:
+            fetch_markdown("owner", "demo")
+
+        self.assertEqual(request.call_args_list[0].kwargs["max_bytes"], MAX_METADATA_RESPONSE_BYTES)
+        self.assertEqual(request.call_args_list[1].kwargs["max_bytes"], MAX_TREE_RESPONSE_BYTES)
+
+    def test_root_readme_precedes_other_readme_named_chapters(self):
+        metadata = b'{"default_branch": "main", "name": "demo"}'
+        tree = json.dumps(
+            {
+                "tree": [
+                    {"path": "README-appendix.md", "type": "blob"},
+                    {"path": "docs/guide.md", "type": "blob"},
+                    {"path": "README.md", "type": "blob"},
+                ]
+            }
+        ).encode()
+
+        def fake_request(url, accept, **kwargs):
+            if url.endswith("/repos/owner/demo"):
+                return metadata
+            if "/git/trees/" in url:
+                return tree
+            return b"# chapter"
+
+        with patch("app.converter._request", side_effect=fake_request):
+            _, chapters = fetch_markdown("owner", "demo")
+        self.assertEqual([path for path, _ in chapters], ["README.md", "README-appendix.md", "docs/guide.md"])
+
+    def test_rejects_repository_with_more_than_file_limit(self):
+        metadata = b'{"default_branch": "main", "name": "demo"}'
+        paths = [
+            {"path": "docs/chapter-%03d.md" % number, "type": "blob"}
+            for number in range(201)
+        ]
+        tree = json.dumps({"tree": paths}).encode()
+
+        def fake_request(url, accept, **kwargs):
+            if url.endswith("/repos/owner/demo"):
+                return metadata
+            if "/git/trees/" in url:
+                return tree
+            return b"# chapter"
+
+        with patch("app.converter._request", side_effect=fake_request):
+            with self.assertRaisesRegex(ConversionError, "200"):
+                fetch_markdown("owner", "demo")
+
+    def test_rejects_truncated_repository_tree(self):
+        metadata = b'{"default_branch": "main", "name": "demo"}'
+        tree = b'{"truncated": true, "tree": [{"path": "README.md", "type": "blob"}]}'
+
+        def fake_request(url, accept, **kwargs):
+            return metadata if url.endswith("/repos/owner/demo") else tree
+
+        with patch("app.converter._request", side_effect=fake_request):
+            with self.assertRaisesRegex(ConversionError, "incomplete"):
+                fetch_markdown("owner", "demo")
+
+    def test_rejects_malformed_github_metadata(self):
+        with patch("app.converter._request", return_value=b"not-json"):
+            with self.assertRaisesRegex(ConversionError, "GitHub.*response"):
+                fetch_markdown("owner", "demo")
+
+    def test_rejects_metadata_without_default_branch(self):
+        with patch("app.converter._request", return_value=b'{"name":"demo"}'):
+            with self.assertRaisesRegex(ConversionError, "default branch"):
+                fetch_markdown("owner", "demo")
+
+    def test_rejects_github_tree_without_file_list(self):
+        metadata = b'{"default_branch": "main", "name": "demo"}'
+
+        def fake_request(url, accept, **kwargs):
+            return metadata if url.endswith("/repos/owner/demo") else b"{}"
+
+        with patch("app.converter._request", side_effect=fake_request):
+            with self.assertRaisesRegex(ConversionError, "invalid.*file list"):
+                fetch_markdown("owner", "demo")
+
+    def test_rejects_malformed_repository_file_path(self):
+        metadata = b'{"default_branch": "main", "name": "demo"}'
+        tree = json.dumps({"tree": [{"path": "../README.md", "type": "blob"}]}).encode()
+
+        def fake_request(url, accept, **kwargs):
+            if url.endswith("/repos/owner/demo"):
+                return metadata
+            if "/git/trees/" in url:
+                return tree
+            return b"# should never be fetched"
+
+        with patch("app.converter._request", side_effect=fake_request):
+            with self.assertRaisesRegex(ConversionError, "invalid.*file path"):
+                fetch_markdown("owner", "demo")
+
     def test_reports_repositories_without_markdown(self):
         metadata = b'{"default_branch": "main", "name": "demo"}'
         tree = b'{"tree": [{"path": "main.py", "type": "blob"}]}'
 
-        def fake_request(url, accept):
+        def fake_request(url, accept, **kwargs):
             return metadata if url.endswith("/repos/owner/demo") else tree
 
         with patch("app.converter._request", side_effect=fake_request):
@@ -150,6 +307,43 @@ class FetchMarkdownTests(unittest.TestCase):
                 _request("https://example.test/large.md", "text/plain", max_bytes=3)
 
         response.read.assert_called_once_with(4)
+
+    def test_request_maps_socket_timeouts_to_connection_errors(self):
+        from app.converter import _request
+
+        with patch("app.converter.urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            with self.assertRaisesRegex(ConversionError, "Could not reach GitHub"):
+                _request("https://api.github.com/repos/owner/repo", "application/vnd.github+json")
+
+    def test_request_does_not_label_every_403_as_a_rate_limit(self):
+        from app.converter import _request
+
+        headers = Message()
+        headers["X-RateLimit-Remaining"] = "42"
+        denied = urllib.error.HTTPError(
+            "https://api.github.com/repos/owner/repo", 403, "Forbidden", headers, BytesIO(b'{"message":"denied"}')
+        )
+        with patch("app.converter.urllib.request.urlopen", side_effect=denied):
+            with self.assertRaises(ConversionError) as caught:
+                _request("https://api.github.com/repos/owner/repo", "application/vnd.github+json")
+        self.assertIn("public", str(caught.exception))
+        self.assertNotIn("rate limit", str(caught.exception).lower())
+
+    def test_request_recognizes_secondary_rate_limit_403(self):
+        from app.converter import _request
+
+        headers = Message()
+        headers["X-RateLimit-Remaining"] = "42"
+        rate_limited = urllib.error.HTTPError(
+            "https://api.github.com/repos/owner/repo",
+            403,
+            "Forbidden",
+            headers,
+            BytesIO(b'{"message":"You have exceeded a secondary rate limit"}'),
+        )
+        with patch("app.converter.urllib.request.urlopen", side_effect=rate_limited):
+            with self.assertRaisesRegex(ConversionError, "rate limit"):
+                _request("https://api.github.com/repos/owner/repo", "application/vnd.github+json")
 
 
 if __name__ == "__main__":
