@@ -31,6 +31,15 @@ class HomepageTests(unittest.TestCase):
         self.assertIn('href="./"', html)
         self.assertNotIn('action="/convert"', html)
 
+    def test_homepage_has_search_metadata_and_canonical_url(self):
+        for context in ({}, {"static_site": True}):
+            html = self.template.render(message=None, repository_url="", **context)
+            self.assertIn('<title>GitBookify — Convert GitHub Markdown to EPUB</title>', html)
+            self.assertIn('name="description"', html)
+            self.assertIn('Turn Markdown documentation from public GitHub repositories into downloadable EPUB 3 books.', html)
+            self.assertIn('rel="canonical" href="https://kishoradean.github.io/GitBookify/"', html)
+            self.assertIn('property="og:title"', html)
+
     def test_homepage_has_live_feedback_region(self):
         html = self.template.render(message=None, repository_url="")
         self.assertIn('id="form-status"', html)

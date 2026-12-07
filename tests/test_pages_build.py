@@ -2,6 +2,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from scripts.build_pages import build_site
@@ -61,6 +62,12 @@ class PagesBuildTests(unittest.TestCase):
             self.assertTrue((output / 'assets' / 'js' / 'site.js').is_file())
             self.assertTrue((output / 'assets' / 'css' / 'site.css').is_file())
             self.assertTrue((output / '.nojekyll').is_file())
+            sitemap = ET.parse(output / 'sitemap.xml').getroot()
+            namespace = {'sm': 'http://www.sitemaps.org/schemas/sitemap/0.9'}
+            location = sitemap.find('sm:url/sm:loc', namespace)
+            self.assertIsNotNone(location)
+            assert location is not None
+            self.assertEqual(location.text, 'https://kishoradean.github.io/GitBookify/')
 
 
 if __name__ == '__main__':

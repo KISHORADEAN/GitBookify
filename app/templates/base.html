@@ -4,7 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f7f8f4" />
-    <title>{% block title %}GitBookify — GitHub docs, in book form{% endblock %}</title>
+    {% set page_title = 'GitBookify — Convert GitHub Markdown to EPUB' %}
+    {% set page_description = 'Turn Markdown documentation from public GitHub repositories into downloadable EPUB 3 books. Free, in-browser, and no account required.' %}
+    <title>{% block title %}{{ page_title }}{% endblock %}</title>
+    <meta name="description" content="{{ page_description }}" />
+    <link rel="canonical" href="https://kishoradean.github.io/GitBookify/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="GitBookify" />
+    <meta property="og:title" content="{{ page_title }}" />
+    <meta property="og:description" content="{{ page_description }}" />
+    <meta property="og:url" content="https://kishoradean.github.io/GitBookify/" />
+    <meta name="twitter:card" content="summary" />
     <link rel="stylesheet" href="{{ url_for('static', path='/css/site.css') }}" />
     <script type="module" src="{{ url_for('static', path='/js/site.js') }}"></script>
   </head>
