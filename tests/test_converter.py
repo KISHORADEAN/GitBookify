@@ -308,6 +308,19 @@ class FetchMarkdownTests(unittest.TestCase):
 
         response.read.assert_called_once_with(4)
 
+    def test_request_maps_incomplete_response_reads_to_connection_errors(self):
+        import http.client
+        from unittest.mock import MagicMock
+
+        from app.converter import _request
+
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = http.client.IncompleteRead(b"partial")
+        with patch("app.converter.urllib.request.urlopen", return_value=response):
+            with self.assertRaisesRegex(ConversionError, "Could not reach GitHub"):
+                _request("https://api.github.com/repos/owner/repo", "application/vnd.github+json")
+
     def test_request_maps_socket_timeouts_to_connection_errors(self):
         from app.converter import _request
 

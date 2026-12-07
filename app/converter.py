@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -83,7 +84,7 @@ def _request(url: str, accept: str, max_bytes: int | None = None, oversized_mess
                 raise ConversionError(message) from error
             raise ConversionError("GitHub denied access. Make sure the repository is public and the URL is correct.") from error
         raise ConversionError("GitHub returned HTTP %s." % error.code) from error
-    except (urllib.error.URLError, TimeoutError) as error:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as error:
         raise ConversionError("Could not reach GitHub. Check the connection and try again.") from error
 
 
