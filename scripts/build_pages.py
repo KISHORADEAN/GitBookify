@@ -13,6 +13,15 @@ TEMPLATE_DIR = ROOT / "app" / "templates"
 STATIC_DIR = ROOT / "app" / "static"
 
 
+def _reject_symlink_path(path: Path, output: Path) -> None:
+    """Reject pre-existing output symlinks so writes stay inside the build tree."""
+    current = output
+    for part in path.relative_to(output).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"Build output cannot contain symbolic links: {current}")
+
+
 def build_site(output: Path) -> Path:
     output = Path(output).expanduser()
     if not output.is_absolute():
@@ -35,18 +44,22 @@ def build_site(output: Path) -> Path:
         static_site=True,
     )
     output.mkdir(parents=True, exist_ok=True)
+    _reject_symlink_path(output / 'index.html', output)
     (output / 'index.html').write_text(html, encoding='utf-8')
+    _reject_symlink_path(output / '.nojekyll', output)
     (output / '.nojekyll').write_text('', encoding='utf-8')
 
     for kind in ('css', 'js'):
         source = STATIC_DIR / kind
         destination = output / 'assets' / kind
+        _reject_symlink_path(destination, output)
         destination.mkdir(parents=True, exist_ok=True)
         for file in source.rglob('*'):
             if not file.is_file() or file.name.endswith('.test.js'):
                 continue
             relative = file.relative_to(source)
             target = destination / relative
+            _reject_symlink_path(target, output)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, target)
     return output

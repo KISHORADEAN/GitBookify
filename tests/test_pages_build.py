@@ -25,6 +25,22 @@ class PagesBuildTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(encoding='utf-8'), 'user data')
             self.assertFalse((target / 'index.html').exists())
 
+    def test_build_rejects_symlinked_asset_directory_without_writing_outside_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'site'
+            outside = root / 'outside'
+            outside.mkdir()
+            sentinel = outside / 'site.js'
+            sentinel.write_text('user data', encoding='utf-8')
+            (output / 'assets').mkdir(parents=True)
+            (output / 'assets' / 'js').symlink_to(outside, target_is_directory=True)
+
+            with self.assertRaisesRegex(ValueError, 'symbolic links'):
+                build_site(output)
+
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'user data')
+
     def test_build_emits_static_page_and_all_local_runtime_assets(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'site'
