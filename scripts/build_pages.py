@@ -48,6 +48,7 @@ def build_site(output: Path) -> Path:
     (output / 'index.html').write_text(html, encoding='utf-8')
     _reject_symlink_path(output / '.nojekyll', output)
     (output / '.nojekyll').write_text('', encoding='utf-8')
+    _reject_symlink_path(output / 'sitemap.xml', output)
     (output / 'sitemap.xml').write_text(
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'

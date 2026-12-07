@@ -42,6 +42,22 @@ class PagesBuildTests(unittest.TestCase):
 
             self.assertEqual(sentinel.read_text(encoding='utf-8'), 'user data')
 
+    def test_build_rejects_symlinked_sitemap_without_writing_outside_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'site'
+            outside = root / 'outside'
+            outside.mkdir()
+            sentinel = outside / 'sitemap.xml'
+            sentinel.write_text('user data', encoding='utf-8')
+            output.mkdir()
+            (output / 'sitemap.xml').symlink_to(sentinel)
+
+            with self.assertRaisesRegex(ValueError, 'symbolic links'):
+                build_site(output)
+
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'user data')
+
     def test_build_emits_static_page_and_all_local_runtime_assets(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'site'
