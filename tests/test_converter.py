@@ -84,6 +84,11 @@ class MarkdownTests(unittest.TestCase):
         html = markdown_to_xhtml('[external](https://example.test/a"b)')
         ET.fromstring("<body>%s</body>" % html)
 
+    def test_renders_links_with_case_insensitive_url_schemes(self):
+        html = markdown_to_xhtml("[secure](HTTPS://example.test) [email](MAILTO:team@example.test)")
+        self.assertIn('<a href="HTTPS://example.test">secure</a>', html)
+        self.assertIn('<a href="MAILTO:team@example.test">email</a>', html)
+
     def test_unbundled_relative_links_are_plain_text(self):
         html = markdown_to_xhtml("[guide](../docs/guide.md) [external](//example.test/page)")
         self.assertNotIn("href", html)

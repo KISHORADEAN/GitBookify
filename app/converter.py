@@ -189,7 +189,7 @@ def _escape_xml(value: str, quote: bool = True) -> str:
     return escape(_xml_safe(value), quote=quote)
 
 
-_SAFE_LINK = re.compile(r"^(https?://|mailto:|#)")
+_SAFE_LINK = re.compile(r"^(https?://|mailto:|#)", re.IGNORECASE)
 
 
 def _link(match: re.Match) -> str:
